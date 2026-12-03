@@ -638,4 +638,14 @@ mod tests {
       "extensions length prefix must include the 4-byte type+length header per extension"
     );
   }
+
+  #[test]
+  fn test_try_from_base64_with_and_without_padding() {
+    // Example from draft-ietf-tls-svcb-ech (presentation format, Base 64 with padding)
+    let padded = "AEj+DQBEAQAgACAdd+scUi0IYFsXnUIU7ko2Nd9+F8M26pAGZVpz/KrWPgAEAAEAAWQVZWNoLXNpdGVzLmV4YW1wbGUubmV0AAA=";
+    let unpadded = padded.trim_end_matches('=');
+    let from_padded = EchConfigList::try_from(padded).unwrap();
+    let from_unpadded = EchConfigList::try_from(unpadded).unwrap();
+    assert_eq!(compose(&from_padded).unwrap(), compose(&from_unpadded).unwrap());
+  }
 }

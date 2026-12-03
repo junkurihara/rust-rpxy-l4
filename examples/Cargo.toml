@@ -14,9 +14,14 @@ authors.workspace = true
 [dependencies]
 # rustls = { version = "0.23.25", features = ["logging"] }
 # rustls = { path = "../../rustls/rustls/", features = ["logging"] }
-rustls = { git = "https://github.com/junkurihara/rustls.git", package = "rustls", branch = "ech-split-backend-2993" }
-rustls-aws-lc-rs = { git = "https://github.com/junkurihara/rustls.git", package = "rustls-aws-lc-rs", branch = "ech-split-backend-2993" }
-rustls-util = { git = "https://github.com/junkurihara/rustls.git", package = "rustls-util", branch = "ech-split-backend-2993" }
+# The E2E ECH test server runs rustls as a split-mode ECH backend (`ech_backend`).
+# Upstream rustls has no server-side ECH yet (rustls/rustls#2993 is open), and the fork
+# adds the backend role on top of that PR, so these crates come from the fork. Pin a
+# commit so that `cargo update` cannot move it; switch back to crates.io once a rustls
+# release supports it.
+rustls = { git = "https://github.com/junkurihara/rustls.git", package = "rustls", rev = "a3a880617c3b02d86da92316df46a40fb15428c0" }
+rustls-aws-lc-rs = { git = "https://github.com/junkurihara/rustls.git", package = "rustls-aws-lc-rs", rev = "a3a880617c3b02d86da92316df46a40fb15428c0" }
+rustls-util = { git = "https://github.com/junkurihara/rustls.git", package = "rustls-util", rev = "a3a880617c3b02d86da92316df46a40fb15428c0" }
 clap = { version = "4", features = ["derive"] }
 # hickory-resolver = { version = "0.25.1", features = [
 #   "webpki-roots",

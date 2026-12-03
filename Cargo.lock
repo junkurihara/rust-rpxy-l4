@@ -1712,7 +1712,7 @@ dependencies = [
 [[package]]
 name = "rustls"
 version = "0.24.0-dev.0"
-source = "git+https://github.com/junkurihara/rustls.git?branch=ech-split-backend-2993#a3a880617c3b02d86da92316df46a40fb15428c0"
+source = "git+https://github.com/junkurihara/rustls.git?rev=a3a880617c3b02d86da92316df46a40fb15428c0#a3a880617c3b02d86da92316df46a40fb15428c0"
 dependencies = [
  "log",
  "once_cell",
@@ -1725,7 +1725,7 @@ dependencies = [
 [[package]]
 name = "rustls-aws-lc-rs"
 version = "0.1.0-dev.0"
-source = "git+https://github.com/junkurihara/rustls.git?branch=ech-split-backend-2993#a3a880617c3b02d86da92316df46a40fb15428c0"
+source = "git+https://github.com/junkurihara/rustls.git?rev=a3a880617c3b02d86da92316df46a40fb15428c0#a3a880617c3b02d86da92316df46a40fb15428c0"
 dependencies = [
  "aws-lc-rs",
  "rustls 0.24.0-dev.0",
@@ -1746,7 +1746,7 @@ dependencies = [
 [[package]]
 name = "rustls-util"
 version = "0.1.0"
-source = "git+https://github.com/junkurihara/rustls.git?branch=ech-split-backend-2993#a3a880617c3b02d86da92316df46a40fb15428c0"
+source = "git+https://github.com/junkurihara/rustls.git?rev=a3a880617c3b02d86da92316df46a40fb15428c0#a3a880617c3b02d86da92316df46a40fb15428c0"
 dependencies = [
  "log",
  "rustls 0.24.0-dev.0",

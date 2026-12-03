@@ -6,7 +6,7 @@ use crate::{
   serialize::{Deserialize, SerDeserError, Serialize, compose, parse, read_lengthed},
   trace::*,
 };
-use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};
+use base64::{Engine, engine::general_purpose::STANDARD_PAD_INDIFFERENT};
 use bytes::{Buf, BufMut, Bytes, BytesMut};
 use hpke::{
   Deserializable, Kem, Serializable,
@@ -99,7 +99,7 @@ impl TryFrom<&str> for EchConfigList {
   type Error = EchConfigError;
   /// Try from base64 encoded string
   fn try_from(s: &str) -> Result<Self, Self::Error> {
-    let configs_bytes = BASE64_STANDARD_NO_PAD.decode(s)?;
+    let configs_bytes = STANDARD_PAD_INDIFFERENT.decode(s)?;
     EchConfigList::deserialize(&mut &configs_bytes[..])
   }
 }
@@ -222,7 +222,7 @@ impl EchPrivateKey {
     let sk_pk_bytes_list = base64_sk_list
       .iter()
       .map(|base64_sk| {
-        let sk_bytes = BASE64_STANDARD_NO_PAD.decode(base64_sk)?;
+        let sk_bytes = STANDARD_PAD_INDIFFERENT.decode(base64_sk)?;
         let sk = if let Ok(sk) = <X25519HkdfSha256 as Kem>::PrivateKey::from_bytes(&sk_bytes) {
           HpkeKemPrivateKey::X25519(sk)
         } else if let Ok(sk) = <DhP256HkdfSha256 as Kem>::PrivateKey::from_bytes(&sk_bytes) {
@@ -554,7 +554,7 @@ mod tests {
   #[test]
   fn test_parse_ech_defo_ie() {
     let https_record = "AEb+DQBCqQAgACBlm7cfDx/gKuUAwRTe+Y9MExbIyuLpLcgTORIdi69uewAEAAEAAQATcHVibGljLnRlc3QuZGVmby5pZQAA";
-    let https_record_bytes = BASE64_STANDARD_NO_PAD.decode(https_record).unwrap();
+    let https_record_bytes = STANDARD_PAD_INDIFFERENT.decode(https_record).unwrap();
     println!("https_record_bytes: {:x?}", https_record_bytes);
     let ech_config_list = EchConfigList::deserialize(&mut &https_record_bytes[..]).unwrap();
     println!("ech_config_list: {:#?}", ech_config_list);
@@ -567,7 +567,7 @@ mod tests {
   fn test_gen_my_own_ech_config() {
     let (ech_config_list, sk_list) = EchConfigList::generate("my-public-name.example.com").unwrap();
     let sk_bytes = sk_list.first().unwrap().to_bytes();
-    let base64_sk = BASE64_STANDARD_NO_PAD.encode(&sk_bytes);
+    let base64_sk = STANDARD_PAD_INDIFFERENT.encode(&sk_bytes);
     println!("secret key: {:x?}", base64_sk);
     let config_ids = ech_config_list.iter().map(|c| c.config_id()).collect::<Vec<_>>();
     println!("associated config ids: {:?}", config_ids);
@@ -576,10 +576,10 @@ mod tests {
     assert!(sk_list.is_ok());
 
     let serialized = compose(&ech_config_list).unwrap();
-    let buf_base64 = BASE64_STANDARD_NO_PAD.encode(&serialized);
+    let buf_base64 = STANDARD_PAD_INDIFFERENT.encode(&serialized);
     println!("ech config list (base64): {}", buf_base64);
 
-    let record_bytes = BASE64_STANDARD_NO_PAD.decode(&buf_base64).unwrap();
+    let record_bytes = STANDARD_PAD_INDIFFERENT.decode(&buf_base64).unwrap();
     println!("ech config list (hex): {:x?}", record_bytes);
     let deserialized = EchConfigList::deserialize(&mut &record_bytes[..]).unwrap();
     println!("deserialized: {:#?}", deserialized);
@@ -587,7 +587,7 @@ mod tests {
     let serialized_again = compose(&deserialized).unwrap();
     assert_eq!(serialized, serialized_again);
 
-    let buf_base64_again = BASE64_STANDARD_NO_PAD.encode(&serialized_again);
+    let buf_base64_again = STANDARD_PAD_INDIFFERENT.encode(&serialized_again);
     assert_eq!(buf_base64, buf_base64_again);
   }
 
@@ -637,5 +637,15 @@ mod tests {
       serialized_ext.len(),
       "extensions length prefix must include the 4-byte type+length header per extension"
     );
+  }
+
+  #[test]
+  fn test_try_from_base64_with_and_without_padding() {
+    // Example from draft-ietf-tls-svcb-ech (presentation format, Base 64 with padding)
+    let padded = "AEj+DQBEAQAgACAdd+scUi0IYFsXnUIU7ko2Nd9+F8M26pAGZVpz/KrWPgAEAAEAAWQVZWNoLXNpdGVzLmV4YW1wbGUubmV0AAA=";
+    let unpadded = padded.trim_end_matches('=');
+    let from_padded = EchConfigList::try_from(padded).unwrap();
+    let from_unpadded = EchConfigList::try_from(unpadded).unwrap();
+    assert_eq!(compose(&from_padded).unwrap(), compose(&from_unpadded).unwrap());
   }
 }

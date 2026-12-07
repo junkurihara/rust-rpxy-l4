@@ -113,7 +113,7 @@ pub(crate) fn detect_ssh(buf: &[u8]) -> ProbeResult<TcpProbedProtocol> {
 const HTTP_VERSION_PATTERN: &[u8] = b"HTTP/#.#";
 
 /// Detect plaintext HTTP by the request-line that a client sends first,
-/// `method SP request-target SP HTTP-version` (RFC 9112 Section 3).
+/// `method SP request-target SP HTTP-version` followed by the line terminator (RFC 9112 Section 3).
 /// The HTTP/2 connection preface for prior knowledge (RFC 9113 Section 3.4) has the same form.
 /// Returns PollNext while `buf` can still be completed into such a line, e.g., when the request-line is split across reads.
 pub(crate) fn detect_http(buf: &[u8]) -> ProbeResult<TcpProbedProtocol> {
@@ -135,11 +135,16 @@ pub(crate) fn detect_http(buf: &[u8]) -> ProbeResult<TcpProbedProtocol> {
   if target.is_empty() || !is_http_version_prefix(version) {
     return ProbeResult::Failure;
   }
-  if version.len() < HTTP_VERSION_PATTERN.len() {
-    return ProbeResult::PollNext;
+  // The request-line ends right after the version with CRLF. A recipient may also recognize a bare LF as a line
+  // terminator, while a bare CR is invalid (RFC 9112 Section 2.2).
+  match version.get(HTTP_VERSION_PATTERN.len()..) {
+    Some([b'\n', ..] | [b'\r', b'\n', ..]) => {
+      debug!("HTTP connection detected");
+      ProbeResult::Success(TcpProbedProtocol::Http)
+    }
+    None | Some([] | [b'\r']) => ProbeResult::PollNext,
+    Some(_) => ProbeResult::Failure,
   }
-  debug!("HTTP connection detected");
-  ProbeResult::Success(TcpProbedProtocol::Http)
 }
 
 /// `tchar` in RFC 9110 Section 5.6.2
@@ -490,7 +495,7 @@ mod tests {
   }
 
   #[test]
-  fn test_http_request_line_is_detected_once_the_version_is_complete() {
+  fn test_http_request_line_is_detected_at_the_line_terminator() {
     let request_lines: [&[u8]; 8] = [
       b"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n",
       b"GET http://example.com/ HTTP/1.1\r\n",
@@ -505,9 +510,10 @@ mod tests {
     ];
     for request_line in request_lines {
       let version_start = request_line.windows(6).position(|w| w == b" HTTP/").unwrap() + 1;
-      let version_end = version_start + HTTP_VERSION_PATTERN.len();
+      // The LF of the CRLF right after the version completes the detection
+      let terminator_end = version_start + HTTP_VERSION_PATTERN.len() + 2;
       for len in 0..=request_line.len() {
-        let expected = if len < version_end {
+        let expected = if len < terminator_end {
           ProbeResult::PollNext
         } else {
           ProbeResult::Success(TcpProbedProtocol::Http)
@@ -522,8 +528,14 @@ mod tests {
     let mut client_hello = valid_client_hello_bytes();
     // record header (5) + handshake header (4) + legacy_version (2): the random starts at 11
     client_hello[11..15].copy_from_slice(b"HTTP");
-    let inputs: [&[u8]; 12] = [
+    let inputs: [&[u8]; 16] = [
       &client_hello,
+      // Bytes other than the line terminator right after the version
+      b"GET / HTTP/1.10\r\n",
+      b"FOO BAR HTTP/1.1-not-http\r\n",
+      b"GET / HTTP/1.1 \r\n",
+      // A bare CR is not a line terminator (RFC 9112 Section 2.2)
+      b"GET / HTTP/1.1\rX\n",
       b"\x05\x01\x00",
       b"HTTP/1.1 200 OK\r\n",
       b"GET  / HTTP/1.1\r\n",
@@ -573,8 +585,8 @@ mod tests {
 
   #[tokio::test]
   async fn test_http_request_line_fragmented_across_tcp_reads() {
-    // The detection completes with the last byte of the version, so the writer finishes as well
-    let request_line = b"GET /index.html HTTP/1.1";
+    // The detection completes with the line terminator, a bare LF here (RFC 9112 Section 2.2), so the writer finishes as well
+    let request_line = b"GET /index.html HTTP/1.1\n";
     let (mut reader, mut writer) = tokio::io::duplex(1);
     let writer_task = tokio::spawn(async move {
       writer.write_all(request_line).await.unwrap();

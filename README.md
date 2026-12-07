@@ -51,6 +51,10 @@ To build without the PROXY protocol feature:
 % cargo build --release --no-default-features
 ```
 
+#### Rust version
+
+`rpxy-l4` tracks the latest stable Rust: `rust-toolchain.toml` selects the stable channel, and CI builds and tests with the latest stable release. The `rust-version` field in `Cargo.toml` declares the oldest Rust release the code is known to need, so that older toolchains fail early with a clear error. It is raised when needed and is not tested in CI.
+
 ### Package Installation for Linux (RPM/DEB)
 
 You can find the Jenkins CI/CD build scripts for `rpxy-l4` in the [./.build](./.build) directory.

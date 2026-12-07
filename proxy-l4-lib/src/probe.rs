@@ -39,7 +39,13 @@ pub(crate) enum TcpProbedProtocol {
   /// Plaintext HTTP
   Http,
   /// TLS
-  Tls(TlsClientHelloBuffer),
+  Tls {
+    /// Probed ClientHello
+    client_hello_buf: TlsClientHelloBuffer,
+    /// Number of bytes following the ClientHello records at the end of the probed buffer,
+    /// e.g., ChangeCipherSpec and early data records of a TLS 1.3 0-RTT client
+    trailing_len: usize,
+  },
   // TODO: and more ...
 }
 
@@ -51,7 +57,7 @@ impl TcpProbedProtocol {
       Self::Ssh => crate::proto::TcpProtocolType::Ssh,
       Self::Socks5 => crate::proto::TcpProtocolType::Socks5,
       Self::Http => crate::proto::TcpProtocolType::Http,
-      Self::Tls(_) => crate::proto::TcpProtocolType::Tls,
+      Self::Tls { .. } => crate::proto::TcpProtocolType::Tls,
     }
   }
 }
@@ -63,7 +69,7 @@ impl std::fmt::Display for TcpProbedProtocol {
       Self::Ssh => write!(f, "SSH"),
       Self::Socks5 => write!(f, "Socks5"),
       Self::Http => write!(f, "HTTP"),
-      Self::Tls(_) => write!(f, "TLS"),
+      Self::Tls { .. } => write!(f, "TLS"),
       // TODO: and more...
     }
   }
@@ -149,7 +155,11 @@ pub(crate) fn detect_tls_handshake(buf: &[u8]) -> ProbeResult<TcpProbedProtocol>
     Err(TlsProbeFailure::Failure) => ProbeResult::Failure,
     Err(TlsProbeFailure::PollNext) => ProbeResult::PollNext,
     Err(TlsProbeFailure::Rejected(_)) => ProbeResult::Rejected,
-    Ok(chi) => ProbeResult::Success(TcpProbedProtocol::Tls(chi)),
+    Ok(client_hello_buf) => ProbeResult::Success(TcpProbedProtocol::Tls {
+      client_hello_buf,
+      // The probe stops at the end of the ClientHello, so the unconsumed rest of the buffer follows it
+      trailing_len: buf.len(),
+    }),
   }
 }
 
@@ -492,9 +502,41 @@ mod tests {
       .await
       .unwrap();
 
-    assert!(matches!(result, ProbeResult::Success(TcpProbedProtocol::Tls(_))));
+    assert!(matches!(
+      result,
+      ProbeResult::Success(TcpProbedProtocol::Tls { trailing_len: 0, .. })
+    ));
     assert_eq!(initial_buf.as_ref(), expected.as_slice());
     writer_task.await.unwrap();
+  }
+
+  #[tokio::test]
+  async fn test_client_hello_followed_by_early_data_in_one_read_is_detected_as_tls() {
+    // A TLS 1.3 0-RTT client sends ChangeCipherSpec and early data right after its ClientHello
+    // (RFC 8446 Appendix D.4), and they can arrive in the same read.
+    let mut trailing = vec![0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
+    trailing.extend_from_slice(&[0x17, 0x03, 0x03, 0x00, 0x08]);
+    trailing.extend_from_slice(&[0xab; 8]);
+    let mut input = valid_client_hello_bytes();
+    input.extend_from_slice(&trailing);
+    let (mut reader, mut writer) = tokio::io::duplex(input.len());
+    writer.write_all(&input).await.unwrap();
+    let mut initial_buf = BytesMut::new();
+
+    let result = TcpProbedProtocol::detect_protocol(&mut reader, &mut initial_buf)
+      .await
+      .unwrap();
+
+    let ProbeResult::Success(TcpProbedProtocol::Tls {
+      client_hello_buf,
+      trailing_len,
+    }) = result
+    else {
+      panic!("TLS expected, got {result:?}");
+    };
+    assert_eq!(client_hello_buf.client_hello.sni(), vec!["example.com".to_string()]);
+    assert_eq!(trailing_len, trailing.len());
+    assert_eq!(initial_buf.as_ref(), input.as_slice());
   }
 
   #[tokio::test]

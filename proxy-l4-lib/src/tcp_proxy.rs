@@ -235,7 +235,7 @@ impl TcpDestinationMux {
       }
       // Found TLS protocol
       Some(TcpDestination::Tls(tls_destinations)) => {
-        let TcpProbedProtocol::Tls(client_hello_buf) = probed_protocol else {
+        let TcpProbedProtocol::Tls { client_hello_buf, .. } = probed_protocol else {
           return Err(ProxyError::NoDestinationAddressForProtocol(String::new()));
         };
         return tls_destinations
@@ -530,11 +530,23 @@ async fn handle_tcp_connection(
   };
 
   let to_be_written = match (&found_dst, &probed_protocol) {
-    (FoundTcpDestination::Tls(tls_destination), TcpProbedProtocol::Tls(client_hello_buf)) => {
+    (
+      FoundTcpDestination::Tls(tls_destination),
+      TcpProbedProtocol::Tls {
+        client_hello_buf,
+        trailing_len,
+      },
+    ) => {
       // Handle tls, especially ECH
       match handle_tls_client_hello(client_hello_buf, tls_destination, &mut dst_addr).await {
         // ECH decryption replaced the ClientHello with the recomposed ClientHelloInner
-        Ok(Some(client_hello_bytes)) => client_hello_bytes,
+        Ok(Some(client_hello_bytes)) => {
+          let Some(forwarded) = append_bytes_after_client_hello(client_hello_bytes, &initial_buf, *trailing_len) else {
+            error!("Probed TLS trailing length {trailing_len} exceeds the initial buffer from {src_addr}; closing connection");
+            return;
+          };
+          forwarded
+        }
         // Forward exactly what the client sent, since the backend's handshake transcript covers it
         Ok(None) => initial_buf.freeze(),
         Err(_) => {
@@ -689,6 +701,25 @@ async fn handle_tls_client_hello<T>(
   Ok(None)
 }
 
+/// Append the last `trailing_len` bytes of `initial_buf`, which followed the original ClientHello, to the recomposed
+/// ClientHelloInner records. They are, e.g., ChangeCipherSpec and early data records of a TLS 1.3 0-RTT client, which
+/// belong to the backend connection and are forwarded unmodified (RFC 9849 Section 7.1).
+/// Returns None if `trailing_len` exceeds `initial_buf`, i.e., the probe result does not match the buffer.
+fn append_bytes_after_client_hello(
+  client_hello_bytes: bytes::Bytes,
+  initial_buf: &[u8],
+  trailing_len: usize,
+) -> Option<bytes::Bytes> {
+  let trailing_start = initial_buf.len().checked_sub(trailing_len)?;
+  if trailing_len == 0 {
+    return Some(client_hello_bytes);
+  }
+  let mut forwarded = BytesMut::with_capacity(client_hello_bytes.len() + trailing_len);
+  forwarded.extend_from_slice(&client_hello_bytes);
+  forwarded.extend_from_slice(&initial_buf[trailing_start..]);
+  Some(forwarded.freeze())
+}
+
 /// Handle TLS alert, writing TLS alert to the incoming stream back to the client
 async fn send_back_tls_alert(incoming_stream: &mut TcpStream, alert_buf: &TlsAlertBuffer) -> Result<(), ProxyError> {
   let alert_bytes = alert_buf.to_bytes();
@@ -730,6 +761,14 @@ mod tests {
   use super::*;
   use quic_tls::extension::ServerNameIndication;
   use tokio::io::{AsyncReadExt, AsyncWriteExt};
+
+  /// TLS probe result for a ClientHello with no bytes following it
+  fn probed_tls(client_hello_buf: TlsClientHelloBuffer) -> TcpProbedProtocol {
+    TcpProbedProtocol::Tls {
+      client_hello_buf,
+      trailing_len: 0,
+    }
+  }
 
   #[test]
   fn test_unexpected_tcp_probe_states_are_rejected() {
@@ -866,6 +905,15 @@ mod tests {
     records
   }
 
+  /// Records a TLS 1.3 client sends right after its ClientHello when it uses early data
+  /// (RFC 8446 Appendix D.4): a dummy ChangeCipherSpec and an application_data record.
+  fn early_data_records() -> Vec<u8> {
+    let mut records = vec![0x14, 0x03, 0x03, 0x00, 0x01, 0x01];
+    records.extend_from_slice(&[0x17, 0x03, 0x03, 0x00, 0x08]);
+    records.extend_from_slice(&[0xab; 8]);
+    records
+  }
+
   fn tls_base_destination_mux(backend: TargetAddr, dns_cache: &Arc<DnsCache>) -> TcpDestinationMux {
     TcpDestinationMuxBuilder::default()
       .set_base(
@@ -890,7 +938,7 @@ mod tests {
     client_hello_buf.client_hello.add_replace_sni(&sni);
 
     let found = destination_mux
-      .find_destination(&TcpProbedProtocol::Tls(client_hello_buf.clone()))
+      .find_destination(&probed_tls(client_hello_buf.clone()))
       .unwrap();
     let FoundTcpDestination::Tls(tls_destination) = found else {
       panic!("TLS destination expected");
@@ -902,8 +950,38 @@ mod tests {
     assert!(replaced.is_none());
   }
 
+  #[test]
+  fn test_bytes_after_client_hello_are_appended_to_recomposed_client_hello() {
+    let early_data = early_data_records();
+    let mut initial_buf = fragmented_client_hello_records();
+    initial_buf.extend_from_slice(&early_data);
+    let recomposed = bytes::Bytes::from_static(b"recomposed ClientHelloInner records");
+
+    let forwarded = append_bytes_after_client_hello(recomposed.clone(), &initial_buf, early_data.len()).unwrap();
+    assert_eq!(&forwarded[..recomposed.len()], recomposed.as_ref());
+    assert_eq!(&forwarded[recomposed.len()..], early_data.as_slice());
+
+    assert_eq!(
+      append_bytes_after_client_hello(recomposed.clone(), &initial_buf, 0).unwrap(),
+      recomposed
+    );
+    assert!(append_bytes_after_client_hello(recomposed, &initial_buf, initial_buf.len() + 1).is_none());
+  }
+
   #[tokio::test]
   async fn test_fragmented_tls_client_hello_is_forwarded_unchanged() {
+    assert_tls_bytes_forwarded_unchanged(fragmented_client_hello_records()).await;
+  }
+
+  #[tokio::test]
+  async fn test_tls_client_hello_followed_by_early_data_is_forwarded_unchanged() {
+    let mut client_bytes = fragmented_client_hello_records();
+    client_bytes.extend_from_slice(&early_data_records());
+    assert_tls_bytes_forwarded_unchanged(client_bytes).await;
+  }
+
+  /// Send `client_bytes` through `handle_tcp_connection` with a TLS route and check that the backend receives them as is.
+  async fn assert_tls_bytes_forwarded_unchanged(client_bytes: Vec<u8>) {
     let backend = tokio::net::TcpListener::bind("127.0.0.1:0").await.unwrap();
     let dns_cache = Arc::new(DnsCache::default());
     let backend_addr = backend.local_addr().unwrap().to_string().parse().unwrap();
@@ -937,13 +1015,12 @@ mod tests {
       src_addr,
     ));
 
-    let client_hello = fragmented_client_hello_records();
-    client.write_all(&client_hello).await.unwrap();
+    client.write_all(&client_bytes).await.unwrap();
 
     let (mut upstream, _) = timeout(wait, backend.accept()).await.unwrap().unwrap();
-    let mut received = vec![0u8; client_hello.len()];
+    let mut received = vec![0u8; client_bytes.len()];
     timeout(wait, upstream.read_exact(&mut received)).await.unwrap().unwrap();
-    assert_eq!(received, client_hello);
+    assert_eq!(received, client_bytes);
 
     drop(client);
     drop(upstream);
@@ -1011,7 +1088,7 @@ mod tests {
     let mut chb = TlsClientHelloBuffer::default();
     chb.client_hello.add_replace_sni(&sni);
 
-    let found = dst_mux.find_destination(&TcpProbedProtocol::Tls(chb)).unwrap();
+    let found = dst_mux.find_destination(&probed_tls(chb)).unwrap();
     let destination = found.get_destination(&"127.0.0.1:60000".parse().unwrap()).await.unwrap();
     assert_eq!(destination, "127.0.0.1:50444".parse().unwrap());
 
@@ -1021,7 +1098,7 @@ mod tests {
     let mut chb = TlsClientHelloBuffer::default();
     chb.client_hello.add_replace_sni(&sni);
 
-    let found = dst_mux.find_destination(&TcpProbedProtocol::Tls(chb)).unwrap();
+    let found = dst_mux.find_destination(&probed_tls(chb)).unwrap();
     let destination = found.get_destination(&"127.0.0.1:60000".parse().unwrap()).await.unwrap();
     assert_eq!(destination, "127.0.0.1:50443".parse().unwrap());
 

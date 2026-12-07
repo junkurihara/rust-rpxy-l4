@@ -454,6 +454,14 @@ mod tests {
     use crate::{TcpDestinationMuxBuilder, probe::TcpProbedProtocol, proto::TcpProtocolType};
     use quic_tls::TlsClientHelloBuffer;
 
+    /// TLS probe result for a ClientHello with no bytes following it
+    fn probed_tls(client_hello_buf: TlsClientHelloBuffer) -> TcpProbedProtocol {
+      TcpProbedProtocol::Tls {
+        client_hello_buf,
+        trailing_len: 0,
+      }
+    }
+
     let dns_cache = Arc::new(DnsCache::default());
 
     // Test considering https://github.com/junkurihara/rust-rpxy-l4/issues/125
@@ -502,7 +510,7 @@ mod tests {
     http_hello.client_hello.add_replace_alpn(&alpn);
 
     let found_http = dst_mux
-      .find_destination(&TcpProbedProtocol::Tls(http_hello.clone()))
+      .find_destination(&probed_tls(http_hello.clone()))
       .expect("Should find HTTP destination");
     let dst_http = found_http
       .get_destination(&"127.0.0.1:60000".parse().unwrap())
@@ -514,7 +522,7 @@ mod tests {
     // 2. Yggdrasil connection (no ALPN)
     let ygg_hello = TlsClientHelloBuffer::default();
     let found_ygg = dst_mux
-      .find_destination(&TcpProbedProtocol::Tls(ygg_hello.clone()))
+      .find_destination(&probed_tls(ygg_hello.clone()))
       .expect("Should find Yggdrasil destination");
     let dst_ygg = found_ygg
       .get_destination(&"127.0.0.1:60000".parse().unwrap())
@@ -525,7 +533,7 @@ mod tests {
 
     // 3. HTTP connection again to verify consistent routing
     let found_http2 = dst_mux
-      .find_destination(&TcpProbedProtocol::Tls(http_hello.clone()))
+      .find_destination(&probed_tls(http_hello.clone()))
       .expect("Should find HTTP destination again");
     let dst_http2 = found_http2
       .get_destination(&"127.0.0.1:60001".parse().unwrap())
@@ -566,7 +574,7 @@ mod tests {
     );
 
     let found_ygg2 = dst_mux2
-      .find_destination(&TcpProbedProtocol::Tls(ygg_hello.clone()))
+      .find_destination(&probed_tls(ygg_hello.clone()))
       .expect("Should find Yggdrasil destination");
     let dst_ygg2 = found_ygg2
       .get_destination(&"[::1]:60000".parse().unwrap())
@@ -576,7 +584,7 @@ mod tests {
     assert_eq!(dst_ygg2.port(), 3443, "Yggdrasil should route to port 3443");
 
     let found_http3 = dst_mux2
-      .find_destination(&TcpProbedProtocol::Tls(http_hello.clone()))
+      .find_destination(&probed_tls(http_hello.clone()))
       .expect("Should find HTTP destination");
     let dst_http3 = found_http3
       .get_destination(&"[::1]:60000".parse().unwrap())
@@ -591,7 +599,7 @@ mod tests {
       let src_addr: SocketAddr = format!("192.168.1.{}:12345", 100 + i).parse().unwrap();
 
       let found_http = dst_mux
-        .find_destination(&TcpProbedProtocol::Tls(http_hello.clone()))
+        .find_destination(&probed_tls(http_hello.clone()))
         .expect("Should find HTTP destination");
       let dst_http = found_http
         .get_destination(&src_addr)
@@ -599,7 +607,7 @@ mod tests {
         .expect("Should resolve HTTP destination");
 
       let found_ygg = dst_mux
-        .find_destination(&TcpProbedProtocol::Tls(ygg_hello.clone()))
+        .find_destination(&probed_tls(ygg_hello.clone()))
         .expect("Should find Yggdrasil destination");
       let dst_ygg = found_ygg
         .get_destination(&src_addr)

@@ -25,6 +25,7 @@ allow-wildcard-paths = true
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-# Git dependencies must be pinned to a commit.
+# Git dependencies must be pinned to a commit. required-git-spec only checks that `rev`
+# is used; supply-chain.yml also checks that its value is a full commit hash.
 required-git-spec = "rev"
 allow-git = ["https://github.com/junkurihara/rustls"]

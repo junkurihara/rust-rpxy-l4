@@ -38,6 +38,22 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
+      # cargo-deny's required-git-spec only checks that `rev` is used, not that its value is
+      # a commit hash, and a ref name given as `rev` moves on `cargo update`.
+      - name: Check that Git dependencies are pinned to full commit hashes
+        run: |
+          pinned='\?rev=([0-9a-f]{40})#([0-9a-f]{40})"$'
+          status=0
+          while IFS= read -r line; do
+            [[ $line == 'source = "git+'* ]] || continue
+            if [[ $line =~ $pinned && ${BASH_REMATCH[1]} == "${BASH_REMATCH[2]}" ]]; then
+              continue
+            fi
+            echo "::error file=Cargo.lock::Git dependency is not pinned to a full commit hash: $line"
+            status=1
+          done < Cargo.lock
+          exit "$status"
+
       # The runner image's preinstalled Rust can lag behind the latest stable,
       # while the workspace tracks it via `rust-version`.
       - name: Update Rust toolchain to latest stable

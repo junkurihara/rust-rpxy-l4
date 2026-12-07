@@ -1,0 +1,31 @@
+# cargo-deny configuration, used by .github/workflows/supply-chain.yml.
+# Only the advisories, bans and sources checks are run; licenses are not checked.
+# The graph covers every workspace member, including the examples crate that the
+# E2E workflow builds, and dev-dependencies.
+#
+# When an advisory fails the check, update the dependency. Add an `ignore` entry
+# with a `reason` only when it cannot be updated yet and does not affect this project.
+
+[graph]
+all-features = true
+
+[advisories]
+# Vulnerability advisories always fail; unmaintained and unsound ones fail for direct
+# dependencies of the workspace crates (the default scope). An ignore entry that no
+# longer matches also fails, so an exception is removed together with the change
+# that ends it.
+unused-ignored-advisory = "deny"
+
+[bans]
+# Reject `*` version requirements. Path and git dependencies of the unpublished
+# workspace crates are allowed.
+wildcards = "deny"
+allow-wildcard-paths = true
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+# Git dependencies must be pinned to a commit. required-git-spec only checks that `rev`
+# is used; supply-chain.yml also checks that its value is a full commit hash.
+required-git-spec = "rev"
+allow-git = ["https://github.com/junkurihara/rustls"]

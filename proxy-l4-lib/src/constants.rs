@@ -25,6 +25,11 @@ pub const TCP_PROTOCOL_DETECTION_READ_CHUNK_SIZE: usize = 16 * 1024;
 /// Maximum cumulative bytes retained while detecting one TCP connection's protocol.
 pub const TCP_PROTOCOL_DETECTION_MAX_BYTES_PER_CONNECTION: usize = 128 * 1024;
 
+/// Maximum length of the method token accepted while detecting plaintext HTTP.
+/// Longer tokens are not treated as HTTP, so that a stream of token characters falls back to other protocols
+/// without waiting for the detection timeout. It leaves headroom over the method names in practical use.
+pub const TCP_PROTOCOL_DETECTION_HTTP_METHOD_MAX_LEN: usize = 32;
+
 #[cfg(feature = "proxy-protocol")]
 /// Timeout for reading the inbound PROXY protocol header in milliseconds.
 /// Separate from TCP_PROTOCOL_DETECTION_TIMEOUT_MSEC (100ms) because the PROXY

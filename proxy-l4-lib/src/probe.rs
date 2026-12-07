@@ -1,5 +1,8 @@
 use crate::{
-  constants::{TCP_PROTOCOL_DETECTION_MAX_BYTES_PER_CONNECTION, TCP_PROTOCOL_DETECTION_READ_CHUNK_SIZE},
+  constants::{
+    TCP_PROTOCOL_DETECTION_HTTP_METHOD_MAX_LEN, TCP_PROTOCOL_DETECTION_MAX_BYTES_PER_CONNECTION,
+    TCP_PROTOCOL_DETECTION_READ_CHUNK_SIZE,
+  },
   error::ProxyError,
   trace::*,
 };
@@ -105,17 +108,63 @@ pub(crate) fn detect_ssh(buf: &[u8]) -> ProbeResult<TcpProbedProtocol> {
   }
 }
 
-/// Detect HTTP protocol
+/// `HTTP-version = HTTP-name "/" DIGIT "." DIGIT` with the case-sensitive `HTTP-name = %s"HTTP"`
+/// (RFC 9112 Section 2.3), where `#` stands for a DIGIT
+const HTTP_VERSION_PATTERN: &[u8] = b"HTTP/#.#";
+
+/// Detect plaintext HTTP by the request-line that a client sends first,
+/// `method SP request-target SP HTTP-version` followed by the line terminator (RFC 9112 Section 3).
+/// The HTTP/2 connection preface for prior knowledge (RFC 9113 Section 3.4) has the same form.
+/// Returns PollNext while `buf` can still be completed into such a line, e.g., when the request-line is split across reads.
 pub(crate) fn detect_http(buf: &[u8]) -> ProbeResult<TcpProbedProtocol> {
-  if buf.len() < 4 {
+  let mut fields = buf.splitn(3, |&b| b == b' ');
+  let method = fields.next().unwrap_or_default();
+  // Give up on long tokens so that non-HTTP streams fall back to other protocols without waiting for the timeout
+  if method.len() > TCP_PROTOCOL_DETECTION_HTTP_METHOD_MAX_LEN || !method.iter().copied().all(is_tchar) {
+    return ProbeResult::Failure;
+  }
+  let Some(target) = fields.next() else {
     return ProbeResult::PollNext;
+  };
+  if method.is_empty() || !target.iter().copied().all(is_request_target_octet) {
+    return ProbeResult::Failure;
   }
-  if buf.windows(4).any(|w| w.eq(b"HTTP")) {
-    debug!("HTTP connection detected");
-    ProbeResult::Success(TcpProbedProtocol::Http)
-  } else {
-    ProbeResult::Failure
+  let Some(version) = fields.next() else {
+    return ProbeResult::PollNext;
+  };
+  if target.is_empty() || !is_http_version_prefix(version) {
+    return ProbeResult::Failure;
   }
+  // The request-line ends right after the version with CRLF. A recipient may also recognize a bare LF as a line
+  // terminator, while a bare CR is invalid (RFC 9112 Section 2.2).
+  match version.get(HTTP_VERSION_PATTERN.len()..) {
+    Some([b'\n', ..] | [b'\r', b'\n', ..]) => {
+      debug!("HTTP connection detected");
+      ProbeResult::Success(TcpProbedProtocol::Http)
+    }
+    None | Some([] | [b'\r']) => ProbeResult::PollNext,
+    Some(_) => ProbeResult::Failure,
+  }
+}
+
+/// `tchar` in RFC 9110 Section 5.6.2
+fn is_tchar(b: u8) -> bool {
+  b.is_ascii_alphanumeric() || b"!#$%&'*+-.^_`|~".contains(&b)
+}
+
+/// Octets accepted in the request-target for classification: anything but SP and control characters.
+/// This is looser than the request-target grammar on purpose, e.g., some user agents send bytes above 0x7F unencoded
+/// (RFC 9112 Section 3.2).
+fn is_request_target_octet(b: u8) -> bool {
+  b > b' ' && b != 0x7f
+}
+
+/// Whether `bytes` starts with `HTTP_VERSION_PATTERN`, or is a prefix of it when shorter
+fn is_http_version_prefix(bytes: &[u8]) -> bool {
+  bytes
+    .iter()
+    .zip(HTTP_VERSION_PATTERN)
+    .all(|(&b, &p)| if p == b'#' { b.is_ascii_digit() } else { b == p })
 }
 
 /// Detect Socks5 protocol
@@ -432,17 +481,125 @@ mod tests {
     let http_data = b"GET / HTTP/1.1\r\nHost: example.com\r\n";
     assert_eq!(detect_http(http_data), ProbeResult::Success(TcpProbedProtocol::Http));
 
-    // Test HTTP response detection
+    // A client never starts with a response, so a status-line is not HTTP
     let http_response = b"HTTP/1.1 200 OK\r\n";
-    assert_eq!(detect_http(http_response), ProbeResult::Success(TcpProbedProtocol::Http));
+    assert_eq!(detect_http(http_response), ProbeResult::Failure);
 
     // Test non-HTTP data
-    let non_http_data = b"SSH-2.0-OpenSSH_8.3";
+    let non_http_data = b"SSH-2.0-OpenSSH_8.3\r\n";
     assert_eq!(detect_http(non_http_data), ProbeResult::Failure);
 
     // Test insufficient data
     let short_data = b"HTT";
     assert_eq!(detect_http(short_data), ProbeResult::PollNext);
+  }
+
+  #[test]
+  fn test_http_request_line_is_detected_at_the_line_terminator() {
+    let request_lines: [&[u8]; 8] = [
+      b"GET /index.html HTTP/1.1\r\nHost: example.com\r\n\r\n",
+      b"GET http://example.com/ HTTP/1.1\r\n",
+      b"CONNECT example.com:443 HTTP/1.1\r\n",
+      b"OPTIONS * HTTP/1.1\r\n",
+      b"PROPFIND /dav/ HTTP/1.1\r\n",
+      b"GET / HTTP/1.0\r\n",
+      // HTTP/2 connection preface for prior knowledge (RFC 9113 Section 3.4)
+      b"PRI * HTTP/2.0\r\n\r\nSM\r\n\r\n",
+      // Some user agents send bytes above 0x7F in the request-target unencoded
+      b"GET /\xe3\x81\x82 HTTP/1.1\r\n",
+    ];
+    for request_line in request_lines {
+      let version_start = request_line.windows(6).position(|w| w == b" HTTP/").unwrap() + 1;
+      // The LF of the CRLF right after the version completes the detection
+      let terminator_end = version_start + HTTP_VERSION_PATTERN.len() + 2;
+      for len in 0..=request_line.len() {
+        let expected = if len < terminator_end {
+          ProbeResult::PollNext
+        } else {
+          ProbeResult::Success(TcpProbedProtocol::Http)
+        };
+        assert_eq!(detect_http(&request_line[..len]), expected, "{:?}", &request_line[..len]);
+      }
+    }
+  }
+
+  #[test]
+  fn test_non_request_lines_are_not_http() {
+    let mut client_hello = valid_client_hello_bytes();
+    // record header (5) + handshake header (4) + legacy_version (2): the random starts at 11
+    client_hello[11..15].copy_from_slice(b"HTTP");
+    let inputs: [&[u8]; 16] = [
+      &client_hello,
+      // Bytes other than the line terminator right after the version
+      b"GET / HTTP/1.10\r\n",
+      b"FOO BAR HTTP/1.1-not-http\r\n",
+      b"GET / HTTP/1.1 \r\n",
+      // A bare CR is not a line terminator (RFC 9112 Section 2.2)
+      b"GET / HTTP/1.1\rX\n",
+      b"\x05\x01\x00",
+      b"HTTP/1.1 200 OK\r\n",
+      b"GET  / HTTP/1.1\r\n",
+      b" GET / HTTP/1.1\r\n",
+      b"\r\nGET / HTTP/1.1\r\n",
+      b"GET / http/1.1\r\n",
+      b"GET / HTTP/1.x\r\n",
+      b"GET / HTTPS/1.1\r\n",
+      b"GET /a\x01 HTTP/1.1\r\n",
+      b"GE(T / HTTP/1.1\r\n",
+      b"SSH-2.0-OpenSSH_8.3\r\n",
+    ];
+    for input in inputs {
+      assert_eq!(detect_http(input), ProbeResult::Failure, "{input:?}");
+    }
+  }
+
+  #[test]
+  fn test_http_method_length_is_limited() {
+    let longest_method = [b'A'; TCP_PROTOCOL_DETECTION_HTTP_METHOD_MAX_LEN];
+    assert_eq!(detect_http(&longest_method), ProbeResult::PollNext);
+
+    let mut request_line = longest_method.to_vec();
+    request_line.extend_from_slice(b" / HTTP/1.1\r\n");
+    assert_eq!(detect_http(&request_line), ProbeResult::Success(TcpProbedProtocol::Http));
+
+    let too_long_method = [b'A'; TCP_PROTOCOL_DETECTION_HTTP_METHOD_MAX_LEN + 1];
+    assert_eq!(detect_http(&too_long_method), ProbeResult::Failure);
+  }
+
+  #[tokio::test]
+  async fn test_client_hello_containing_http_bytes_is_detected_as_tls() {
+    let mut input = valid_client_hello_bytes();
+    // record header (5) + handshake header (4) + legacy_version (2): the random starts at 11
+    input[11..15].copy_from_slice(b"HTTP");
+    let (mut reader, mut writer) = tokio::io::duplex(input.len());
+    writer.write_all(&input).await.unwrap();
+    let mut initial_buf = BytesMut::new();
+
+    let result = TcpProbedProtocol::detect_protocol(&mut reader, &mut initial_buf)
+      .await
+      .unwrap();
+
+    assert!(matches!(result, ProbeResult::Success(TcpProbedProtocol::Tls { .. })));
+    assert_eq!(initial_buf.as_ref(), input.as_slice());
+  }
+
+  #[tokio::test]
+  async fn test_http_request_line_fragmented_across_tcp_reads() {
+    // The detection completes with the line terminator, a bare LF here (RFC 9112 Section 2.2), so the writer finishes as well
+    let request_line = b"GET /index.html HTTP/1.1\n";
+    let (mut reader, mut writer) = tokio::io::duplex(1);
+    let writer_task = tokio::spawn(async move {
+      writer.write_all(request_line).await.unwrap();
+    });
+    let mut initial_buf = BytesMut::new();
+
+    let result = TcpProbedProtocol::detect_protocol(&mut reader, &mut initial_buf)
+      .await
+      .unwrap();
+
+    assert_eq!(result, ProbeResult::Success(TcpProbedProtocol::Http));
+    assert_eq!(initial_buf.as_ref(), request_line.as_slice());
+    writer_task.await.unwrap();
   }
 
   #[test]

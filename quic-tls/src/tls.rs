@@ -145,12 +145,17 @@ impl Deserialize for TlsClientHelloBuffer {
 /// This entry point enforces TLS record limits but does not apply a caller-specific
 /// cumulative wire-byte budget. TCP protocol detection must use
 /// [`probe_tls_handshake_with_max_probe_bytes`].
+///
+/// Records are consumed only up to the one that completes the ClientHello. Bytes after it, such as the
+/// ChangeCipherSpec and early data records of a TLS 1.3 0-RTT client, are left unconsumed in `buf`.
 pub fn probe_tls_handshake<B: Buf>(buf: &mut B) -> Result<TlsClientHelloBuffer, TlsProbeFailure> {
   probe_tls_handshake_inner(buf, None)
 }
 
 /// Probe a TLS ClientHello while rejecting declarations that cannot fit within
 /// `max_probe_bytes` of TLS records on the wire.
+///
+/// As with [`probe_tls_handshake`], bytes after the records carrying the ClientHello are left unconsumed in `buf`.
 pub fn probe_tls_handshake_with_max_probe_bytes<B: Buf>(
   buf: &mut B,
   max_probe_bytes: usize,
@@ -166,6 +171,13 @@ fn probe_tls_handshake_inner<B: Buf>(
   let mut record_headers = Vec::new();
 
   while buf.remaining() > 0 {
+    // Stop at the end of the handshake message. A TLS 1.3 client sending early data follows its ClientHello
+    // with ChangeCipherSpec and application_data records (RFC 8446 Appendix D.4), which may arrive in the same
+    // read. They belong to the backend connection, so they are left in `buf` instead of being parsed here.
+    if is_handshake_message_complete(&tls_plaintext) {
+      break;
+    }
+
     // TLS record header (5)
     if buf.remaining() < TLS_RECORD_HEADER_LEN {
       return Err(TlsProbeFailure::PollNext);
@@ -231,6 +243,17 @@ fn probe_tls_handshake_inner<B: Buf>(
     }),
     None => Err(TlsProbeFailure::Failure),
   }
+}
+
+/// Whether `tls_plaintext` already holds the whole handshake message declared by its header.
+/// The message itself is validated later by `probe_tls_handshake_message`.
+fn is_handshake_message_complete(tls_plaintext: &[u8]) -> bool {
+  let Some(header) = tls_plaintext.get(..TLS_HANDSHAKE_MESSAGE_HEADER_LEN) else {
+    return false;
+  };
+  // Handshake message header: msg_type (1) followed by the body length (3)
+  let body_len = ((header[1] as usize) << 16) | ((header[2] as usize) << 8) | header[3] as usize;
+  tls_plaintext.len() >= TLS_HANDSHAKE_MESSAGE_HEADER_LEN + body_len
 }
 
 fn max_client_hello_body_len_for_wire_budget(max_probe_bytes: usize) -> usize {
@@ -590,5 +613,63 @@ mod tests {
     let probed = probe_tls_handshake(&mut encoded.as_slice()).unwrap();
 
     assert_eq!(probed.try_to_bytes().unwrap().as_ref(), encoded.as_slice());
+  }
+
+  /// Records a TLS 1.3 client sends right after its ClientHello when it uses early data
+  /// (RFC 8446 Appendix D.4): a dummy ChangeCipherSpec and an application_data record.
+  fn early_data_records() -> Vec<u8> {
+    const CHANGE_CIPHER_SPEC_CONTENT_TYPE: u8 = 0x14;
+    const APPLICATION_DATA_CONTENT_TYPE: u8 = 0x17;
+    let mut wire = vec![CHANGE_CIPHER_SPEC_CONTENT_TYPE, 0x03, 0x03, 0x00, 0x01, 0x01];
+    wire.extend_from_slice(&[APPLICATION_DATA_CONTENT_TYPE, 0x03, 0x03, 0x00, 0x08]);
+    wire.extend_from_slice(&[0xab; 8]);
+    wire
+  }
+
+  #[test]
+  fn records_after_client_hello_are_left_unconsumed() {
+    let trailing = early_data_records();
+    let mut wire = valid_client_hello_record();
+    wire.extend_from_slice(&trailing);
+    let mut input = wire.as_slice();
+
+    let probed = probe_tls_handshake_with_max_probe_bytes(&mut input, 128 * 1024).unwrap();
+    assert_eq!(probed.client_hello.sni(), vec!["example.com".to_string()]);
+    assert_eq!(input, trailing.as_slice());
+  }
+
+  #[test]
+  fn fragmented_client_hello_followed_by_other_records_is_probeable() {
+    let handshake = client_hello_handshake(100);
+    let first_len = handshake.len() / 3;
+    let trailing = early_data_records();
+    let mut wire = records_of(&handshake, &[first_len, handshake.len() - first_len]);
+    wire.extend_from_slice(&trailing);
+    let mut input = wire.as_slice();
+
+    let probed = probe_tls_handshake(&mut input).unwrap();
+    assert_eq!(probed.client_hello.sni(), vec!["example.com".to_string()]);
+    assert_eq!(input, trailing.as_slice());
+  }
+
+  #[test]
+  fn partial_record_after_client_hello_does_not_poll_next() {
+    let trailing = &early_data_records()[..3];
+    let mut wire = valid_client_hello_record();
+    wire.extend_from_slice(trailing);
+    let mut input = wire.as_slice();
+
+    assert!(probe_tls_handshake(&mut input).is_ok());
+    assert_eq!(input, trailing);
+  }
+
+  #[test]
+  fn records_after_incomplete_client_hello_still_fail() {
+    let handshake = client_hello_handshake(100);
+    let first_len = handshake.len() / 2;
+    let mut wire = records_of(&handshake[..first_len], &[first_len]);
+    wire.extend_from_slice(&early_data_records());
+
+    assert_eq!(probe_tls_handshake(&mut wire.as_slice()), Err(TlsProbeFailure::Failure));
   }
 }

@@ -23,7 +23,7 @@ rand = { version = "0.10.4" }
 
 # Connection pool
 dashmap = { version = "6.2.1" }
-ahash = { version = "0.8.15" }
+ahash = { version = "0.8.16" }
 
 # proxy protocol (optional)
 ppp = { version = "2.3.0", optional = true }

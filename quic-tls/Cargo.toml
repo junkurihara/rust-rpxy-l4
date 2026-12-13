@@ -33,9 +33,9 @@ hex-literal = { version = "1.1.0" }
 
 # ech
 bytes = { version = "1.12.2" }
-rand = { version = "0.10.4" }
+rand = { version = "0.10.5" }
 base64 = { version = "0.23.1" }
-hpke = { version = "0.15.2", default-features = false, features = [
+hpke = { version = "0.15.3", default-features = false, features = [
   "aes",
   "nistp",
   "x25519",
@@ -44,4 +44,4 @@ hpke = { version = "0.15.2", default-features = false, features = [
 ] }
 
 [dev-dependencies]
-rustls = { version = "0.23.48" }
+rustls = { version = "0.23.49" }

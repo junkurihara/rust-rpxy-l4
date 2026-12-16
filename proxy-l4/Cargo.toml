@@ -23,8 +23,8 @@ rpxy-l4-lib = { path = "../proxy-l4-lib", default-features = false }
 anyhow = { version = "1.0.105" }
 
 # logging
-tracing = { version = "0.1.44" }
-tracing-subscriber = { version = "0.3.23" }
+tracing = { version = "0.1.45" }
+tracing-subscriber = { version = "0.3.24" }
 
 # config
 clap = { version = "4.6.10", features = ["std", "cargo", "wrap_help"] }

@@ -33,7 +33,7 @@ ipnet = { version = "2.12.3", optional = true }
 thiserror = { version = "2.0.21" }
 
 # traces and logs
-tracing = { version = "0.1.44" }
+tracing = { version = "0.1.45" }
 
 # async runtime
 tokio = { version = "1.54.2", default-features = false, features = [
@@ -57,5 +57,5 @@ quic-tls = { package = "rpxy-l4-quic-tls", path = "../quic-tls/" }
 libc = { version = "0.2.191" }
 
 [dev-dependencies]
-tracing-subscriber = { version = "0.3.23" }
+tracing-subscriber = { version = "0.3.24" }
 # quic and tls

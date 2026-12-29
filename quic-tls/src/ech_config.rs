@@ -14,7 +14,7 @@ use hpke::{
   kdf::{HkdfSha256, Kdf},
   kem::{DhP256HkdfSha256, X25519HkdfSha256},
 };
-use std::sync::LazyLock;
+use std::{str::FromStr, sync::LazyLock};
 
 /// Describes things that can go wrong in the ECH configuration
 #[derive(Debug, thiserror::Error)]
@@ -95,12 +95,19 @@ impl From<Vec<EchConfig>> for EchConfigList {
     Self { inner }
   }
 }
+impl FromStr for EchConfigList {
+  type Err = EchConfigError;
+  /// Parse from base64 encoded string
+  fn from_str(s: &str) -> Result<Self, Self::Err> {
+    let configs_bytes = STANDARD_PAD_INDIFFERENT.decode(s)?;
+    EchConfigList::deserialize(&mut &configs_bytes[..])
+  }
+}
 impl TryFrom<&str> for EchConfigList {
   type Error = EchConfigError;
   /// Try from base64 encoded string
   fn try_from(s: &str) -> Result<Self, Self::Error> {
-    let configs_bytes = STANDARD_PAD_INDIFFERENT.decode(s)?;
-    EchConfigList::deserialize(&mut &configs_bytes[..])
+    s.parse()
   }
 }
 

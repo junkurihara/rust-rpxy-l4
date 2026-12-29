@@ -1,4 +1,5 @@
 use crate::error::ProxyBuildError;
+use std::str::FromStr;
 
 /// L5--L7 Protocol specific types
 #[derive(Debug, Clone, PartialEq, Eq)]
@@ -17,9 +18,9 @@ pub enum ProtocolType {
   Quic,
 }
 
-impl TryFrom<&str> for ProtocolType {
-  type Error = ProxyBuildError;
-  fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl FromStr for ProtocolType {
+  type Err = ProxyBuildError;
+  fn from_str(value: &str) -> Result<Self, Self::Err> {
     match value {
       "http" => Ok(ProtocolType::Http),
       "tls" => Ok(ProtocolType::Tls),
@@ -29,6 +30,13 @@ impl TryFrom<&str> for ProtocolType {
       "quic" => Ok(ProtocolType::Quic),
       _ => Err(ProxyBuildError::UnsupportedProtocol(value.to_string())),
     }
+  }
+}
+
+impl TryFrom<&str> for ProtocolType {
+  type Error = ProxyBuildError;
+  fn try_from(value: &str) -> Result<Self, Self::Error> {
+    value.parse()
   }
 }
 

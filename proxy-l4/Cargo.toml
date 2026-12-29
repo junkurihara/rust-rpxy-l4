@@ -38,13 +38,13 @@ serde = { version = "1.0.230", default-features = false, features = [
   "std",
 ] }
 serde_ignored = { version = "0.1.14" }
-async-trait = { version = "0.1.92" }
+async-trait = { version = "0.1.95" }
 
 # memory allocator
 mimalloc = { version = "0.1.52", default-features = false }
 
 # async runtime
-tokio = { version = "1.54.2", default-features = false, features = [
+tokio = { version = "1.55.1", default-features = false, features = [
   "net",
   "rt-multi-thread",
   "time",

@@ -29,8 +29,8 @@
 //! ```
 
 // use std::fs;
-use std::io::{BufReader, Read, Write, stdout};
-use std::net::{SocketAddr, TcpStream, ToSocketAddrs};
+use std::io::{Read, Write, stdout};
+use std::net::TcpStream;
 use std::sync::Arc;
 
 use base64::{Engine, prelude::BASE64_STANDARD_NO_PAD};

@@ -22,7 +22,7 @@ tracing = { version = "0.1.45" }
 
 # error handling
 anyhow = { version = "1.0.105" }
-thiserror = { version = "2.0.21" }
+thiserror = { version = "2.0.27" }
 
 # quic parser
 hkdf = { version = "0.13.0" }

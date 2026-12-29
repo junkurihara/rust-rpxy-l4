@@ -5,7 +5,7 @@ use crate::{
 };
 use ahash::HashSet;
 use rand::RngExt;
-use std::{net::SocketAddr, sync::Arc};
+use std::{net::SocketAddr, str::FromStr, sync::Arc};
 
 /* ---------------------------------------------------------- */
 /// Load balancing policy
@@ -29,9 +29,9 @@ pub enum LoadBalance {
   None,
 }
 
-impl TryFrom<&str> for LoadBalance {
-  type Error = ProxyBuildError;
-  fn try_from(value: &str) -> Result<Self, Self::Error> {
+impl FromStr for LoadBalance {
+  type Err = ProxyBuildError;
+  fn from_str(value: &str) -> Result<Self, Self::Err> {
     match value {
       "source_ip" => Ok(LoadBalance::SourceIp),
       "source_socket" => Ok(LoadBalance::SourceSocket),
@@ -39,6 +39,13 @@ impl TryFrom<&str> for LoadBalance {
       "none" => Ok(LoadBalance::None),
       _ => Err(ProxyBuildError::InvalidLoadBalance(value.to_string())),
     }
+  }
+}
+
+impl TryFrom<&str> for LoadBalance {
+  type Error = ProxyBuildError;
+  fn try_from(value: &str) -> Result<Self, Self::Error> {
+    value.parse()
   }
 }
 

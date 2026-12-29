@@ -331,10 +331,8 @@ impl OpenConnection {
     let event_set = self.event_set();
     registry.register(&mut self.socket, self.token, event_set).unwrap();
 
-    if self.back.is_some() {
-      registry
-        .register(self.back.as_mut().unwrap(), self.token, mio::Interest::READABLE)
-        .unwrap();
+    if let Some(back) = self.back.as_mut() {
+      registry.register(back, self.token, mio::Interest::READABLE).unwrap();
     }
   }
 
